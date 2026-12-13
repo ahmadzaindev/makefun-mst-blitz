@@ -8,22 +8,26 @@ Reads the single case in /input/<id>.in: "n m" then m undirected edges
 "u v w" (0 <= w < 2^62). Writes one line to /output/<id>.out: the exact
 total weight of a minimum spanning tree, or -1 when disconnected.
 
-Method
-------
-Kruskal with the constant factors squeezed:
+Method (v2, antigravity revision measured against v1)
+------------------------------------------------------
+Dispatch by graph shape, cheapest exact path first:
 
-- One bytes split + map(int, ...) parse; edges become (w, u, v) tuples
-  via a C-speed zip and sort in C. When the weight range is tiny
-  (equal-weight tests), counting-sort buckets replace the comparison
-  sort entirely.
-- Union-find is inlined in the scan loop (no per-edge function calls),
-  with path halving and union by size; the scan stops the moment the
-  tree has n - 1 edges.
-- Dense graphs (many edges per vertex, few vertices) switch to Prim
-  over a min-edge matrix, where each step is a C-speed min scan plus a
-  list-comprehension relaxation instead of sorting every edge.
-- Totals are exact Python ints (answers can pass 2^63). Deterministic:
-  no clock, no randomness.
+- Narrow weight range (<= 16384): counting-sort buckets holding packed
+  endpoint ints ((u << k) | v); no comparison sort, no tuple edges.
+- Small dense graph (n <= 500, m > 16n): Prim over a min-edge matrix,
+  C-speed min scan. (v1 sent n up to 1500 here; measured matrix build
+  loses to Kruskal/radix well before that, so the gate tightened.)
+- Large graph (m >= 30000): radix buckets. Edges pack into one int
+  (w << 2k | u << k | v), drop into ~4096 buckets by the top bits of
+  (w - w_min), each bucket sorts as plain ints in C, and the Kruskal
+  scan decodes on the fly and stops at n - 1 taken edges. This beat
+  v1's tuple zip + key sort by ~30% on sparse 100k/300k and ~2x on
+  dense 1k/200k in local interleaved A/B.
+- Otherwise: Kruskal over (w, u, v) tuples sorted by weight key only.
+
+Union-find is inlined in every scan loop (path halving, union by size).
+Totals are exact Python ints (answers can pass 2^63). Deterministic:
+no clock, no randomness.
 """
 
 import os
@@ -48,17 +52,14 @@ def solve(data):
     ws = nums[4::3]
     del nums
 
-    if m > 16 * n and n <= 1500:
-        return _dense_prim(n, us, vs, ws)
-
     w_min = min(ws)
     w_max = max(ws)
-    if w_max - w_min <= 64:
-        buckets = [[] for _ in range(w_max - w_min + 1)]
-        for u, v, w in zip(us, vs, ws):
-            buckets[w - w_min].append((u, v))
-        del us, vs, ws
-        return _kruskal_buckets(n, buckets, w_min)
+    if w_max - w_min <= 16384:
+        return _kruskal_buckets(n, us, vs, ws, w_min, w_max)
+    if n <= 500 and m > 16 * n:
+        return _dense_prim(n, us, vs, ws)
+    if m >= 30000:
+        return _kruskal_radix(n, us, vs, ws, w_min, w_max)
     edges = list(zip(ws, us, vs))
     del us, vs, ws
     # Key-only sort: comparing whole tuples on weight ties is several
@@ -67,8 +68,14 @@ def solve(data):
     return _kruskal(n, edges)
 
 
-def _kruskal_buckets(n, buckets, w_min):
-    """Kruskal over counting-sort buckets (tiny weight range)."""
+def _kruskal_buckets(n, us, vs, ws, w_min, w_max):
+    """Kruskal over counting-sort buckets of packed endpoint ints."""
+    k = max(1, n.bit_length())
+    mask = (1 << k) - 1
+    buckets = [[] for _ in range(w_max - w_min + 1)]
+    for u, v, w in zip(us, vs, ws):
+        buckets[w - w_min].append((u << k) | v)
+    del us, vs, ws
     parent = list(range(n))
     size = [1] * n
     total = 0
@@ -76,7 +83,9 @@ def _kruskal_buckets(n, buckets, w_min):
     need = n - 1
     for offset, bucket in enumerate(buckets):
         w = w_min + offset
-        for u, v in bucket:
+        for e in bucket:
+            u = e >> k
+            v = e & mask
             ru = u
             while parent[ru] != ru:
                 parent[ru] = parent[parent[ru]]
@@ -92,6 +101,52 @@ def _kruskal_buckets(n, buckets, w_min):
             parent[rv] = ru
             size[ru] += size[rv]
             total += w
+            taken += 1
+            if taken == need:
+                return total
+    return -1
+
+
+def _kruskal_radix(n, us, vs, ws, w_min, w_max):
+    """Kruskal over radix buckets of packed (w, u, v) ints."""
+    k = max(1, n.bit_length())
+    mask = (1 << k) - 1
+    k2 = 2 * k
+    span = w_max - w_min
+    # ~4096 buckets keyed by the top bits of (w - w_min); bucket order
+    # is weight order, each bucket then sorts as plain ints.
+    shift = max(0, span.bit_length() - 12)
+    buckets = [[] for _ in range((span >> shift) + 1)]
+    for u, v, w in zip(us, vs, ws):
+        buckets[(w - w_min) >> shift].append((w << k2) | (u << k) | v)
+    del us, vs, ws
+    parent = list(range(n))
+    size = [1] * n
+    total = 0
+    taken = 0
+    need = n - 1
+    for bucket in buckets:
+        if not bucket:
+            continue
+        bucket.sort()
+        for e in bucket:
+            v = e & mask
+            u = (e >> k) & mask
+            ru = u
+            while parent[ru] != ru:
+                parent[ru] = parent[parent[ru]]
+                ru = parent[ru]
+            rv = v
+            while parent[rv] != rv:
+                parent[rv] = parent[parent[rv]]
+                rv = parent[rv]
+            if ru == rv:
+                continue
+            if size[ru] < size[rv]:
+                ru, rv = rv, ru
+            parent[rv] = ru
+            size[ru] += size[rv]
+            total += e >> k2
             taken += 1
             if taken == need:
                 return total
@@ -128,11 +183,12 @@ def _kruskal(n, edges):
 
 
 def _dense_prim(n, us, vs, ws):
-    """Prim over a min-edge matrix for dense graphs."""
+    """Prim over a min-edge matrix for small dense graphs."""
     matrix = [[INF] * n for _ in range(n)]
     for u, v, w in zip(us, vs, ws):
-        if w < matrix[u][v]:
-            matrix[u][v] = w
+        row = matrix[u]
+        if w < row[v]:
+            row[v] = w
             matrix[v][u] = w
     dist = matrix[0][:]
     used = [False] * n
@@ -140,10 +196,10 @@ def _dense_prim(n, us, vs, ws):
     dist[0] = INF
     total = 0
     for _ in range(n - 1):
-        u = min(range(n), key=dist.__getitem__)
-        d = dist[u]
+        d = min(dist)
         if d == INF:
             return -1
+        u = dist.index(d)
         total += d
         used[u] = True
         dist[u] = INF

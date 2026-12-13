@@ -15,25 +15,26 @@ disconnected. Entries that pass every hidden case are ranked by CPU time.
 
 ## Method
 
-Written from scratch for this entry. Kruskal with the constant factors
-squeezed, plus two shape-specific shortcuts:
+Written from scratch for this entry. Dispatch by graph shape, cheapest
+exact path first (v2 antigravity revision, each path measured against v1
+in interleaved A/B on synthetic hidden-shaped cases):
 
-- **Fast parse.** One bytes `split()` + `map(int, ...)`; edges become
-  `(w, u, v)` tuples via a C-speed `zip`. A header pre-check answers `-1`
-  without parsing the file when `m < n - 1`.
-- **Key-only sort.** Edges sort by weight key only
-  (`sort(key=itemgetter(0))`): comparing whole tuples on weight ties is
-  several times slower when many weights repeat (measured ~5× on an
-  87,120-edge weight-1/2/3 case).
-- **Counting-sort buckets.** When the weight range is tiny (≤ 64), buckets
-  replace the comparison sort entirely and Kruskal scans them directly.
-- **Inlined union-find.** Path halving and union by size are inlined in the
-  scan loop (no per-edge function calls); the scan stops the moment the
-  tree has `n - 1` edges.
-- **Dense Prim.** Dense graphs (many edges per vertex, few vertices) switch
-  to Prim over a min-edge matrix: each step is a C-speed min scan plus a
-  list-comprehension relaxation, instead of sorting every edge (measured
-  ~4× faster than Kruskal on a complete 390-vertex graph).
+- **Fast parse.** One bytes `split()` + `map(int, ...)`. A header pre-check
+  answers `-1` without parsing the file when `m < n - 1`.
+- **Counting-sort buckets, packed.** Weight range ≤ 16384: buckets hold
+  packed endpoint ints `(u << k) | v`; no comparison sort, no tuple edges
+  (v1 capped this at range ≤ 64 with tuple buckets).
+- **Dense Prim, small only.** `n ≤ 500` and `m > 16n`: Prim over a
+  min-edge matrix with C-speed min scan. v1 allowed n up to 1500;
+  measured matrix build loses badly there (dense 1k/200k: 352 → 197 ms
+  after rerouting), so the gate tightened.
+- **Radix buckets for large graphs.** `m ≥ 30000`: edges pack into one
+  int `(w << 2k | u << k | v)`, drop into ~4096 buckets by the top bits
+  of `w - w_min`, each bucket sorts as plain ints in C, and the Kruskal
+  scan decodes on the fly, stopping at `n - 1` taken edges.
+- **Key-only tuple sort** for the remaining small/medium graphs:
+  `(w, u, v)` tuples sorted by weight key only.
+- **Inlined union-find** in every scan loop (path halving, union by size).
 
 Totals are exact Python ints (answers can pass 2^63). Deterministic: no
 clock, no randomness; two runs write identical bytes.
@@ -57,6 +58,13 @@ synthetic cases shaped like the hidden tests in the rules:
 Correctness was checked against a heap-Prim reference on 800 small random
 graphs (including loops, parallel edges, zero weights, weights to
 2^62 − 1) and 60 dense-path graphs: 0 mismatches.
+
+v2 vs v1, interleaved median-of-5 on a 10-case synthetic suite (practice
+shape, sparse 100k/300k, dense complete 390, dense 1k/200k, weights 1–3,
+weights 0–1000, huge weights, grid, disconnected, small): total
+1779 → 1308 ms (−26.5%), no case materially worse; sparse 693 → 491 ms,
+dense 1k/200k 352 → 197 ms, weights 0–1000 126 → 86 ms. Exactness
+re-checked on 600 random graphs across all dispatch shapes: 600/600.
 
 ## Run locally
 
