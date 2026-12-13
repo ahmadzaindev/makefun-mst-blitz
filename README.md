@@ -15,12 +15,19 @@ disconnected. Entries that pass every hidden case are ranked by CPU time.
 
 ## Method
 
-Written from scratch for this entry. Dispatch by graph shape, cheapest
-exact path first (v2 antigravity revision, each path measured against v1
-in interleaved A/B on synthetic hidden-shaped cases):
+Written from scratch for this entry, and rewritten in full once more
+(v2.1) with the same dispatch design re-derived and re-measured; the
+tree path below came out of that rewrite's benchmarking. Dispatch by
+graph shape, cheapest exact path first:
 
 - **Fast parse.** One bytes `split()` + `map(int, ...)`. A header pre-check
   answers `-1` without parsing the file when `m < n - 1`.
+- **Tree shortcut.** Exactly `m = n - 1` edges: no sorting at all. If
+  every edge merges two components the graph is a tree and its own only
+  spanning tree, so the answer is the plain edge sum; one wasted edge
+  (loop, parallel, cycle) proves disconnection and answers `-1`. Chain,
+  star, and random-tree inputs at 50k–100k vertices run 42–53% faster
+  end to end than routing them through the radix path.
 - **Counting-sort buckets, packed.** Weight range ≤ 16384: buckets hold
   packed endpoint ints `(u << k) | v`; no comparison sort, no tuple edges
   (v1 capped this at range ≤ 64 with tuple buckets).
@@ -65,6 +72,16 @@ weights 0–1000, huge weights, grid, disconnected, small): total
 1779 → 1308 ms (−26.5%), no case materially worse; sparse 693 → 491 ms,
 dense 1k/200k 352 → 197 ms, weights 0–1000 126 → 86 ms. Exactness
 re-checked on 600 random graphs across all dispatch shapes: 600/600.
+
+v2.1 (full rewrite, same dispatch plus the tree shortcut) vs v2,
+interleaved median-of-5 on a 9-case mixed suite (radix sparse 100k/300k,
+radix dense 1k/200k, Prim complete 390, counting weights 1–3 and 0–1000,
+sorted medium and grid, radix disconnected, practice shape): total
+1347 → 1333 ms (−1.0%, within run-to-run noise; no case worse than
++2.7%), with tree shapes 42–53% faster as noted above. Exactness vs an
+independent heap-Prim reference on 355 random and edge cases covering
+every dispatch path (counting 93, Prim 67, radix 15, sorted 125, tree 46,
+early-exit 9): 355/355.
 
 ## Run locally
 
